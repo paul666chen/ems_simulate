@@ -649,14 +649,24 @@ class Device:
             ):
                 self.point_calculator.start()
             if self.protocol_handler:
-                started = await self.protocol_handler.start()
-                if not started:
+                ok = await self.protocol_handler.start()
+                if not ok:
                     self.point_calculator.stop()
-                return started
+                    reason = getattr(self.protocol_handler, "last_error", None)
+                    if reason:
+                        self.log.error(f"启动设备失败: {reason}")
+                return ok
             return False
         except Exception as e:
             self.log.error(f"启动设备失败: {e}")
             return False
+
+    @property
+    def last_start_error(self) -> str | None:
+        """最近一次协议启动失败原因。"""
+        if self.protocol_handler:
+            return getattr(self.protocol_handler, "last_error", None)
+        return None
 
     async def stop(self) -> bool:
         """停止设备"""
