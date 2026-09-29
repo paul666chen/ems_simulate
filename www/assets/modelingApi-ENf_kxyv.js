@@ -1,8 +1,12 @@
+<<<<<<< HEAD:www/assets/modelingApi-z6mVv-P6.js
 <<<<<<<< HEAD:www/assets/modelingApi-Dn1QkbIz.js
 import{e as a,br as c}from"./index-DNgqDrnr.js";function r(e){return e.data.data}function m(e){return typeof Worker>"u"?Promise.resolve(JSON.parse(e)):new Promise((t,o)=>{const n=`
 ========
 import{ak as a,ah as c}from"./index-BlbGlr63.js";function r(e){return e.data.data}function m(e){return typeof Worker>"u"?Promise.resolve(JSON.parse(e)):new Promise((t,o)=>{const n=`
 >>>>>>>> d4ef27aa (支持单网卡多IP绑定):www/assets/modelingApi-z6mVv-P6.js
+=======
+import{ak as a,ah as c}from"./index-BqXa5Oc5.js";function r(e){return e.data.data}function m(e){return typeof Worker>"u"?Promise.resolve(JSON.parse(e)):new Promise((t,o)=>{const n=`
+>>>>>>> b4811abc (EC104/101 可设 0–65534；界面文案改为「装置地址（公共地址）」):www/assets/modelingApi-ENf_kxyv.js
       self.onmessage = ({ data }) => {
         try {
           self.postMessage({ value: JSON.parse(data) });
