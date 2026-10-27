@@ -1,3 +1,4 @@
+<<<<<<< HEAD:www/assets/modelingApi-CZCpc8G-.js
 <<<<<<< HEAD:www/assets/modelingApi-ENf_kxyv.js
 <<<<<<< HEAD:www/assets/modelingApi-z6mVv-P6.js
 <<<<<<<< HEAD:www/assets/modelingApi-Dn1QkbIz.js
@@ -11,6 +12,9 @@ import{ak as a,ah as c}from"./index-BqXa5Oc5.js";function r(e){return e.data.dat
 =======
 import{ak as a,ah as c}from"./index-Cd5Q4sib.js";function r(e){return e.data.data}function m(e){return typeof Worker>"u"?Promise.resolve(JSON.parse(e)):new Promise((t,o)=>{const n=`
 >>>>>>> 90be72ba (增加模拟仿真周期配置):www/assets/modelingApi-CZCpc8G-.js
+=======
+import{ak as a,ah as c}from"./index-DTJRLg16.js";function r(e){return e.data.data}function m(e){return typeof Worker>"u"?Promise.resolve(JSON.parse(e)):new Promise((t,o)=>{const n=`
+>>>>>>> 4ae9fdfc (增加遥控选择和执行功能):www/assets/modelingApi-Dy278mUX.js
       self.onmessage = ({ data }) => {
         try {
           self.postMessage({ value: JSON.parse(data) });

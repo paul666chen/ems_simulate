@@ -199,6 +199,7 @@ class Device:
         return {
             "channel_id": self.device_id,
             "conn_type": getattr(self, "transport_conn_type", 1),
+            "device_name": self.name,
             "ip": self.ip,
             "port": self.port,
             "serial_port": self.serial_port,

@@ -1,173 +1,195 @@
-"""Command workflow persistence, API compatibility and live reconfiguration."""
+"""IEC104 服务端遥控命令传输模式（DIRECT / SELECT_AND_EXECUTE）测试。"""
 
-import asyncio
-from types import SimpleNamespace
-from unittest.mock import Mock
+from __future__ import annotations
+
+import socket
+import time
 
 import c104
-from pydantic import ValidationError
 import pytest
-from sqlalchemy import create_engine, text
-from sqlalchemy.orm import sessionmaker
 
-from src.data.controller.db_controller import DbController
-import src.data.dao.point_dao as point_dao_module
-from src.data.dao.point_dao import PointDao
-from src.data.model import Base
-from src.data.service.yk_service import YkService
-from src.data.service.yt_service import YtService
-from src.device.core.point.point_operator import PointOperator
-from src.device.protocol.iec104_handler import IEC104ClientHandler, IEC104ServerHandler
-from src.device.simulator.simulation_controller import SimulationController
-from src.enums.modbus_def import ProtocolType
-from src.enums.point_data import SimulateMethod, Yc, Yk, Yt
-from src.proto.iec104.iec104client import IEC104Client
-from src.proto.iec104.iec104server import IEC104Server
-from src.web.api.point.router import edit_iec104_metadata
-from src.web.api.schemas.point import Iec104MetadataEditRequest, PointCreateRequest, PointItem, PointMetadataEditRequest
+from src.proto.iec104.iec104server import (
+    IEC104_COMMAND_MODE_DIRECT,
+    IEC104_COMMAND_MODE_SELECT_AND_EXECUTE,
+    IEC104Server,
+    normalize_command_mode,
+    parse_select_command,
+)
+
+IOA = 24579
+CA = 1
+FRAME_SELECT = bytes.fromhex("680e0400ec012e010600010003600082")  # C_DC_NA_1 激活 + DCO=0x82(SE=1)
+FRAME_EXECUTE = bytes.fromhex("680e0400ec012e010600010003600002")
+
+
+def test_parse_select_command_recognizes_select_command():
+    assert parse_select_command(FRAME_SELECT) == (CA, IOA)
+
+
+def test_parse_select_command_ignores_execute_and_other_frames():
+    assert parse_select_command(FRAME_EXECUTE) is None  # SE=0
+    assert parse_select_command(bytes.fromhex("680443000000")) is None  # U 帧
+    # 45(C_SC_NA_1 单点遥控) 同样支持选择/执行语义
+    assert parse_select_command(bytes.fromhex("680e0400ec012d010600010003600082")) == (CA, IOA)
+    # 100(C_IC_NA_1 总召唤) 不属于命令类，不参与选择/执行判定
+    assert parse_select_command(bytes.fromhex("680e0400ec0164010600010003600082")) is None
+    assert parse_select_command(bytes.fromhex("6801")) is None  # 残帧
+
+
+def test_parse_select_command_rejects_non_activation_cause():
+    frame = bytearray(FRAME_SELECT)
+    frame[8] = 0x08  # 停止激活
+    assert parse_select_command(bytes(frame)) is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("direct", "direct"),
+        ("SELECT_AND_EXECUTE", "select_and_execute"),
+        (" direct ", "direct"),
+        ("bogus", "direct"),
+        (None, "direct"),
+    ],
+)
+def test_normalize_command_mode(raw, expected):
+    assert normalize_command_mode(raw) == expected
+
+
+class _Master:
+    """极简主站：维护收发序号，按 APDU 切帧。"""
+
+    def __init__(self, port: int):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        self.send_seq = 0
+        self.recv_seq = 0
+        self.buffer = b""
+        self.sock.sendall(bytes.fromhex("680407000000"))  # STARTDT act
+        self.wait(1.0)
+
+    def send_command(self, asdu: bytes) -> None:
+        apci = bytes(
+            [
+                0x68,
+                len(asdu) + 4,
+                (self.send_seq << 1) & 0xFF,
+                (self.send_seq << 1) >> 8,
+                (self.recv_seq << 1) & 0xFF,
+                (self.recv_seq << 1) >> 8,
+            ]
+        )
+        self.send_seq += 1
+        self.sock.sendall(apci + asdu)
+
+    def wait(self, seconds: float = 1.2) -> list[bytes]:
+        self.sock.settimeout(0.3)
+        frames: list[bytes] = []
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                data = self.sock.recv(1024)
+            except TimeoutError:
+                continue
+            if not data:
+                break
+            self.buffer += data
+            while len(self.buffer) >= 2 and self.buffer[0] == 0x68:
+                length = self.buffer[1] + 2
+                if len(self.buffer) < length:
+                    break
+                frame = self.buffer[:length]
+                self.buffer = self.buffer[length:]
+                frames.append(frame)
+                if not frame[2] & 0x01:  # 服务端发出的 I 帧
+                    self.recv_seq += 1
+        return frames
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def _asdu(type_id: int, cot: int, ioa: int, qualifier: int) -> bytes:
+    return bytes(
+        [
+            type_id,
+            0x01,
+            cot,
+            0x00,
+            CA & 0xFF,
+            CA >> 8,
+            ioa & 0xFF,
+            (ioa >> 8) & 0xFF,
+            (ioa >> 16) & 0xFF,
+            qualifier,
+        ]
+    )
+
+
+def _causes(frames: list[bytes]) -> list[int]:
+    causes: list[int] = []
+    for frame in frames:
+        if len(frame) >= 10 and not frame[2] & 0x01:  # I 帧
+            causes.append(frame[8])
+    return causes
 
 
 @pytest.fixture
-def database(monkeypatch):
-    engine = create_engine("sqlite+pysqlite:///:memory:")
-    Base.metadata.create_all(engine)
-    monkeypatch.setattr(point_dao_module, "local_session", sessionmaker(engine, expire_on_commit=False))
-    yield engine
-    engine.dispose()
+def server_factory():
+    created: list[IEC104Server] = []
+    port_counter = {"value": 42700}
+
+    def _create(command_mode: str) -> tuple[IEC104Server, int]:
+        port_counter["value"] += 1
+        port = port_counter["value"]
+        server = IEC104Server(ip="127.0.0.1", port=port, command_mode=command_mode)
+        server.add_command_point(io_address=IOA, point_type=c104.Type.C_DC_NA_1, common_address=CA)
+        server.start()
+        created.append(server)
+        return server, port
+
+    yield _create
+    for server in created:
+        server.stop()
+    time.sleep(0.2)
 
 
-@pytest.mark.parametrize("frame_type,service", [(2, YkService), (3, YtService)])
-def test_command_mode_survives_create_batch_edit_and_reload(database, frame_type, service):
-    data = {"code": "CMD", "name": "Command", "reg_addr": "100", "iec_command_mode": "SELECT_AND_EXECUTE"}
-    saved = PointDao.create_point(1, frame_type, data)
-    assert saved["iec_command_mode"] == "SELECT_AND_EXECUTE"
-    loaded = service._create_point(PointDao.get_point_by_code("CMD", 1), ProtocolType.Iec104Server)
-    assert loaded.iec_command_mode == "SELECT_AND_EXECUTE"
-
-    assert PointDao.update_point_metadata("CMD", {"iec_command_mode": "DIRECT"}, 1)
-    loaded = service._create_point(PointDao.get_point_by_code("CMD", 1), ProtocolType.Iec104Server)
-    assert loaded.iec_command_mode == "DIRECT"
-
-    batch = PointDao.create_points_batch(
-        1,
-        frame_type,
-        [
-            {**data, "code": "BATCH"},
-            {"code": "LEGACY", "name": "Legacy", "reg_addr": "101"},
-        ],
-    )
-    assert [point["iec_command_mode"] for point in batch] == ["SELECT_AND_EXECUTE", "DIRECT"]
+def test_direct_mode_rejects_select_but_executes(server_factory):
+    _, port = server_factory(IEC104_COMMAND_MODE_DIRECT)
+    master = _Master(port)
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x82))  # SELECT
+    assert _causes(master.wait()) == [0x47]  # 激活确认·否定
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x02))  # EXECUTE
+    assert _causes(master.wait()) == [0x07]  # 激活确认·肯定
+    master.close()
 
 
-def test_legacy_schema_upgrade_preserves_rows_and_is_repeatable():
-    engine = create_engine("sqlite+pysqlite:///:memory:")
-    with engine.begin() as connection:
-        for table in ("point_yk", "point_yt"):
-            connection.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, code TEXT)"))
-            connection.execute(text(f"INSERT INTO {table} VALUES (1, 'existing')"))
-    controller = DbController()
-    controller.db_config = SimpleNamespace(engine=engine)
-    controller._migrate_iec104_command_mode_schema()
-    controller._migrate_iec104_command_mode_schema()
-    with engine.connect() as connection:
-        for table in ("point_yk", "point_yt"):
-            assert connection.execute(text(f"SELECT code, iec_command_mode FROM {table}")).one() == (
-                "existing",
-                "DIRECT",
-            )
-    engine.dispose()
+def test_select_and_execute_mode_accepts_select_then_execute(server_factory):
+    _, port = server_factory(IEC104_COMMAND_MODE_SELECT_AND_EXECUTE)
+    master = _Master(port)
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x82))  # SELECT
+    assert _causes(master.wait()) == [0x07]
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x02))  # EXECUTE
+    # 执行成功后 c104 会清理选择记录并补发激活终止(COT=0x0a)
+    causes = _causes(master.wait())
+    assert 0x07 in causes
+    master.close()
 
 
-def test_api_validates_modes_and_keeps_legacy_edits_compatible():
-    common = {"device_name": "D", "point_code": "CMD"}
-    assert Iec104MetadataEditRequest(**common).iec_command_mode is None
-    with pytest.raises(ValidationError):
-        Iec104MetadataEditRequest(**common, iec_command_mode="AUTO")
-    with pytest.raises(ValidationError):
-        PointMetadataEditRequest(**common, metadata={"decode_code": "UINT16_AB", "iec_command_mode": "AUTO"})
-    create = {"code": "C", "name": "C", "reg_addr": "1"}
-    assert PointCreateRequest(device_name="D", frame_type=2, **create).iec_command_mode == "DIRECT"
-    assert PointItem(**create, iec_command_mode="SELECT_AND_EXECUTE").iec_command_mode == "SELECT_AND_EXECUTE"
-
-    device = SimpleNamespace(protocol_type=ProtocolType.Iec104Server, edit_point_metadata=Mock(return_value=True))
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                device_controller=SimpleNamespace(device_map={"D": device}),
-            )
-        )
-    )
-    asyncio.run(edit_iec104_metadata(Iec104MetadataEditRequest(**common), request))
-    assert "iec_command_mode" not in device.edit_point_metadata.call_args.args[1]
-    asyncio.run(
-        edit_iec104_metadata(
-            Iec104MetadataEditRequest(**common, iec_command_mode="SELECT_AND_EXECUTE"),
-            request,
-        )
-    )
-    assert device.edit_point_metadata.call_args.args[1]["iec_command_mode"] == "SELECT_AND_EXECUTE"
+def test_select_and_execute_mode_rejects_execute_without_selection(server_factory):
+    _, port = server_factory(IEC104_COMMAND_MODE_SELECT_AND_EXECUTE)
+    master = _Master(port)
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x02))  # 未选择直接执行
+    assert _causes(master.wait()) == [0x47]
+    master.close()
 
 
-@pytest.mark.parametrize("point_class,type_id", [(Yk, "C_SC_NA_1"), (Yt, "C_SE_NC_1")])
-@pytest.mark.parametrize("client", [False, True])
-def test_saved_mode_applies_to_created_point_and_live_edit_without_sending(monkeypatch, point_class, type_id, client):
-    protocol = ProtocolType.Iec104Client if client else ProtocolType.Iec104Server
-    handler = IEC104ClientHandler() if client else IEC104ServerHandler()
-    if client:
-        native = IEC104Client(ip="127.0.0.1", port=2404)
-        handler._client = native
-    else:
-        native = IEC104Server(ip="127.0.0.1", port=0)
-        handler._server = native
-    point = point_class(code="CMD", address="0x0064", iec_type_id=type_id, iec_command_mode="SELECT_AND_EXECUTE")
-    handler.add_points([point])
-    command = native.stations[1].get_point(io_address=100)
-    assert command.command_mode == c104.CommandMode.SELECT_AND_EXECUTE
+def test_set_point_command_mode_switches_at_runtime(server_factory):
+    server, port = server_factory(IEC104_COMMAND_MODE_DIRECT)
+    master = _Master(port)
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x82))
+    assert _causes(master.wait()) == [0x47]
 
-    # A second station with the same IOA must retain its own mode.
-    other = point_class(code="OTHER", rtu_addr="2", address="0x0064", iec_type_id=type_id)
-    handler.add_points([other])
-    device = SimpleNamespace(
-        name="D",
-        protocol_type=protocol,
-        protocol_handler=handler,
-        point_manager=SimpleNamespace(get_point_by_code=lambda _code: point),
-        log=Mock(),
-    )
-    operator = PointOperator(device)
-    monkeypatch.setattr(operator, "_get_channel_id", lambda: 1)
-    save = Mock(return_value=True)
-    monkeypatch.setattr("src.device.core.point.point_operator.PointService.update_point_metadata", save)
-    monkeypatch.setattr(handler, "write_value", Mock())
-
-    assert operator.edit_metadata("CMD", {"iec_command_mode": "DIRECT", "iec_type_id": type_id, "iec_quality": 0})
-    assert point.iec_command_mode == "DIRECT"
-    assert command.command_mode == c104.CommandMode.DIRECT
-    assert operator.edit_metadata("CMD", {"iec_command_mode": "SELECT_AND_EXECUTE"})
-    assert command.command_mode == c104.CommandMode.SELECT_AND_EXECUTE
-    assert native.stations[2].get_point(io_address=100).command_mode == c104.CommandMode.DIRECT
-    handler.write_value.assert_not_called()
-
-    # Failed persistence must not alter the currently active workflow.
-    save.return_value = False
-    assert not operator.edit_metadata("CMD", {"iec_command_mode": "DIRECT"})
-    assert command.command_mode == c104.CommandMode.SELECT_AND_EXECUTE
-    assert point.iec_command_mode == "SELECT_AND_EXECUTE"
-
-    controller = SimulationController(device)
-    controller.add_point(point, SimulateMethod.Random, 1)
-    assert controller.get_point_info("CMD")["iec_command_mode"] == "SELECT_AND_EXECUTE"
-
-
-def test_monitoring_point_rejects_command_mode_before_mutation():
-    point = Yc(code="YC", name="Original")
-    device = SimpleNamespace(
-        name="D",
-        protocol_type=ProtocolType.Iec104Server,
-        protocol_handler=None,
-        point_manager=SimpleNamespace(get_point_by_code=lambda _code: point),
-        log=Mock(),
-    )
-    with pytest.raises(ValueError, match="IEC104"):
-        PointOperator(device).edit_metadata("YC", {"name": "Changed", "iec_command_mode": "SELECT_AND_EXECUTE"})
-    assert point.name == "Original"
+    assert server.set_point_command_mode(IOA, c104.CommandMode.SELECT_AND_EXECUTE, common_address=CA)
+    master.send_command(_asdu(0x2E, 0x06, IOA, 0x82))  # 再次选择
+    assert _causes(master.wait()) == [0x07]
+    master.close()
