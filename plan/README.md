@@ -40,6 +40,7 @@
 - [OPC UA 客户端与服务端开发计划（opcua-asyncio）](OPCUA/implementation/opcua-asyncio-development-plan.md)
 - [OPC UA 实施记录与验收步骤](OPCUA/implementation/progress-2026-10-01.md)
 - [IEC104 TLS 实施计划](IEC104/implementation/iec104-tls-implementation-plan.md)
+- [IEC104 客户端遥控预置/执行三态下发](IEC104/implementation/iec104-client-command-stage.md)
 - [IEC104 依赖库 c104 已知问题](IEC104/known-issues.md)
 - [IEC61850 GOOSE 设备级全栈重构](IEC61850/implementation/goose-device-scoped-fullstack-refactor.md)
 - [IEC61850 通用建模工具设计](IEC61850/modeling/iec61850-general-modeling-tool-design.md)
