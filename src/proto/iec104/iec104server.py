@@ -47,10 +47,23 @@ _SELECTABLE_COMMAND_TYPE_IDS = frozenset({45, 46, 47, 48, 49, 50})
 _COT_ACTIVATION = 6
 
 
-def normalize_command_mode(value: str | None, default: str = IEC104_COMMAND_MODE_DIRECT) -> str:
-    """规范化命令传输模式配置值，非法值回退到 default。"""
+def normalize_command_mode(value: Any, default: str = IEC104_COMMAND_MODE_DIRECT) -> str:
+    """规范化命令传输模式配置值，非法值回退到 default。
+
+    需要同时兼容两套来源，否则会静默降级成 direct：
+
+    - 字符串：通道级运行时参数 ``direct`` / ``select_and_execute``
+      （``IEC104CommandMode`` 是 StrEnum，其值 ``DIRECT`` 走这条分支同样成立）
+    - 枚举：测点级配置透传进来的 ``c104.CommandMode``，它不是 str 子类，
+      只能通过 ``.name`` 比对
+    """
     if isinstance(value, str):
         candidate = value.strip().lower()
+        if candidate in IEC104_COMMAND_MODES:
+            return candidate
+    name = getattr(value, "name", None)
+    if isinstance(name, str):
+        candidate = name.strip().lower()
         if candidate in IEC104_COMMAND_MODES:
             return candidate
     return default
@@ -175,6 +188,8 @@ class IEC104Server:
         self.commands: list[c104.Point] = []
         # (common_address, IOA) -> 命令点，用于运行时切换命令传输模式
         self.command_points: dict[tuple[int, int], c104.Point] = {}
+        # IOA -> common_address 反查表（c104 命令回调只给 point，需回查 ASDU 公共地址）
+        self._ioa_to_ca: dict[int, int] = {}
         # 已输出过模式不匹配诊断提示的命令点，避免重复刷屏
         self._command_mode_hinted: set[tuple[int, int]] = set()
         # 关联测点map

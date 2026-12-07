@@ -341,7 +341,11 @@ async def start_device(req: DeviceStartRequest, request: Request):
     await prepare_device_start(device)
     success = await device.start()
     if not success:
-        reason = getattr(device, "last_start_error", None) or "设备启动失败! (连接被拒绝或超时)"
+        reason = (
+            getattr(device, "last_start_error", None)
+            or getattr(getattr(device, "protocol_handler", None), "last_error", None)
+            or "设备启动失败! (连接被拒绝或超时)"
+        )
         log.error(f"设备 {req.device_name} 启动失败: {reason}")
         raise OperationError(reason, data=False)
     return BaseResponse(message="设备启动成功!", data=True)

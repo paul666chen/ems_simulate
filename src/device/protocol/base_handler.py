@@ -36,6 +36,11 @@ class ProtocolHandler(ABC):
         """最近一次启动/操作失败原因（面向用户的可读文案）。"""
         return self._last_error
 
+    @last_error.setter
+    def last_error(self, message: str | None) -> None:
+        # 部分协议处理器直接 `self.last_error = ...` 赋值，保持可写以兼容
+        self._last_error = message
+
     def _set_last_error(self, message: str | None) -> None:
         self._last_error = message
 
