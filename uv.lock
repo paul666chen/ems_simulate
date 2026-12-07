@@ -326,7 +326,7 @@ wheels = [
 
 [[package]]
 name = "ems-simulate"
-version = "6.3.0"
+version = "7.5.1"
 source = { virtual = "." }
 dependencies = [
     { name = "aiomqtt" },
