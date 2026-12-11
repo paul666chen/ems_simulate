@@ -78,9 +78,11 @@ def test_client_can_disable_general_interrogation_on_connect(monkeypatch):
 
 
 def test_server_applies_all_link_parameters():
+    # c104 2.3.0 rejects port 0 (upstream Assert_Port requires 1..65535); the
+    # port itself is irrelevant here, only the parameter pass-through matters.
     server = IEC104Server(
         ip="127.0.0.1",
-        port=0,
+        port=2404,
         send_window_size=18,
         receive_window_size=11,
         connection_timeout=6,
@@ -139,7 +141,8 @@ def test_server_module_imports_without_fork_connection_types(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    server = module.IEC104Server(ip="127.0.0.1", port=0)
+    # c104 2.3.0 rejects port 0, see the note in test_server_applies_all_link_parameters
+    server = module.IEC104Server(ip="127.0.0.1", port=2404)
 
     assert module.ServerConnection is Any
     assert module.ServerConnectionState is Any

@@ -13,7 +13,7 @@ dependencies = [
     "pydantic==2.12.5",
     "loguru==0.7.3",
     "openpyxl==3.1.5",
-    "c104==2.2.2",
+    "c104==2.3.0",
     "fastapi==0.128.0",
     "uvicorn[standard]==0.40.0",
     "python-multipart==0.0.21",
@@ -32,11 +32,12 @@ dependencies = [
 dev = ["ruff==0.15.15", "pytest==8.4.2", "pytest-asyncio==1.4.0"]
 build = ["pyinstaller==6.18.0", "altgraph==0.17.5", "Pillow>=10.0.0"]
 
-# Keep the portable project metadata version-based so a locally compiled
-# c104 2.2.2 satisfies pip without cloning and rebuilding the native module.
-# uv (including CI) still resolves the tested EMS fork at the pinned commit.
+# 依赖行写版本号而不是直接 git URL，这样 pip 环境（例如只有预编译 wheel
+# 的离线机器）也能满足依赖，不必现场克隆源码编译原生模块。
+# uv（含 CI）则通过 [tool.uv.sources] 解析到本项目维护的 fork 及其固定提交，
+# 该 fork 含 IEC104 客户端遥控「预置/执行/自动」三态补丁（c104.CommandStage）。
 [tool.uv.sources]
-c104 = { git = "https://github.com/600888/iec104-python.git", rev = "214b88d6d5d2239e1772db4023d552d68fb0784e" }
+c104 = { git = "https://github.com/paul666chen/iec104-python.git", rev = "7526c3a778a7db8466204a777197c9f42e0915ed" }
 
 [tool.ruff]
 # 目标 Python 版本

@@ -117,7 +117,8 @@ def test_saved_mode_applies_to_created_point_and_live_edit_without_sending(monke
         native = IEC104Client(ip="127.0.0.1", port=2404)
         handler._client = native
     else:
-        native = IEC104Server(ip="127.0.0.1", port=0)
+        # c104 2.3.0 rejects port 0 (upstream Assert_Port requires 1..65535)
+        native = IEC104Server(ip="127.0.0.1", port=2404)
         handler._server = native
     point = point_class(code="CMD", address="0x0064", iec_type_id=type_id, iec_command_mode="SELECT_AND_EXECUTE")
     handler.add_points([point])

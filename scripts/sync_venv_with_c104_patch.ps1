@@ -4,10 +4,14 @@
 
 .DESCRIPTION
     本项目依赖 c104 的一个本地补丁（新增 c104.CommandStage，用于 IEC104
-    遥控「预置 / 执行」三态）。但 pyproject.toml 的 [tool.uv.sources] 把 c104
-    指向了 600888/iec104-python 的 git 提交，因此直接跑 `uv sync` 会用上游
-    版本覆盖掉打了补丁的 wheel，三态能力静默退化为 auto（只告警、不崩溃），
-    排查起来非常痛苦。
+    遥控「预置 / 执行」三态）。pyproject.toml 的 [tool.uv.sources] 现已指向
+    本项目维护的 fork `paul666chen/iec104-python`，该 fork 的固定提交本身
+    就含三态补丁，因此 `uv sync` 解出的版本是「正确的」，不会再像以前
+    （指向 600888 上游）那样把三态能力静默退化成 auto。
+
+    但 `uv sync` 会**从源码重新编译** c104（需要 cmake ≥3.15 + 支持 C++20 的
+    编译器，Windows 上还要 VS 工具链），耗时且依赖重的环境容易失败。本脚本
+    因此仍然保留：优先用本地已编译好的 wheel 覆盖回去，省掉一次原生编译。
 
     注意：uv 的 `--no-install-package c104` 不能用于本场景 —— 它会把 c104
     从环境里「卸载」而非保留已装版本，结果更糟。
@@ -76,6 +80,15 @@ function Test-CommandStage {
     return ($LASTEXITCODE -eq 0)
 }
 
+# 合并了 Fraunhofer 上游之后，期望的是 2.3.0 及以上（既带 fork 的
+# CommandStage，也带上游的 TlsEventLevel）。若只校验 CommandStage，
+# 装回旧的 2.2.2 补丁 wheel 也会被判为通过。
+function Test-MergedUpstream {
+    $code = 'import c104, sys; sys.exit(0 if hasattr(c104, "TlsEventLevel") else 1)'
+    & $VenvPython -c $code 2>$null
+    return ($LASTEXITCODE -eq 0)
+}
+
 $hadPatch = Test-CommandStage
 
 # ---------------------------------------------------------------- 同步依赖
@@ -101,6 +114,15 @@ Write-Step '用本地 wheel 覆盖 c104…'
 $env:UV_LINK_MODE = 'copy'
 & uv pip install --python $VenvPython --no-deps --force-reinstall $WheelPath
 if ($LASTEXITCODE -ne 0) {
+    # --force-reinstall 先删旧文件再写新文件，中途失败会留下半个包
+    # （只剩 _c104*.pyd、丢掉 __init__.py），此后 `import c104` 直接报
+    # cannot import name 'Quality'。最常见的原因是 .pyd 正被别的 python
+    # 进程占用（os error 5）。重试前请先关掉那些进程。
+    Write-Host ''
+    Write-Host '  ⚠ 安装中断，c104 包可能已损坏。' -ForegroundColor Red
+    Write-Host '    若 import c104 报 cannot import name / unknown location：' -ForegroundColor Yellow
+    Write-Host '      a) 关掉所有占用 c104 的 python 进程（pytest、后端服务等）;' -ForegroundColor Yellow
+    Write-Host '      b) 重新执行本脚本（加 -SkipSync 即可，不必重跑 uv sync）。' -ForegroundColor Yellow
     throw "c104 wheel 安装失败 (exit $LASTEXITCODE)"
 }
 
@@ -108,6 +130,12 @@ if ($LASTEXITCODE -ne 0) {
 Write-Step '校验 c104.CommandStage…'
 if (-not (Test-CommandStage)) {
     throw 'c104.CommandStage 不存在 —— 补丁未生效，IEC104 三态遥控会退化为 auto。'
+}
+
+Write-Step '校验上游合并特性 (TlsEventLevel)…'
+if (-not (Test-MergedUpstream)) {
+    Write-Host '    警告：当前 c104 缺 TlsEventLevel，说明装的是合并 Fraunhofer 上游' -ForegroundColor Yellow
+    Write-Host '          之前的旧 wheel（2.2.2）。请改用含上游合并的 wheel 重装。' -ForegroundColor Yellow
 }
 
 Write-Host ''

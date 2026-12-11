@@ -94,8 +94,8 @@ wheels = [
 
 [[package]]
 name = "c104"
-version = "2.2.2"
-source = { git = "https://github.com/600888/iec104-python.git?rev=214b88d6d5d2239e1772db4023d552d68fb0784e#214b88d6d5d2239e1772db4023d552d68fb0784e" }
+version = "2.3.0"
+source = { git = "https://github.com/paul666chen/iec104-python.git?rev=7526c3a778a7db8466204a777197c9f42e0915ed#7526c3a778a7db8466204a777197c9f42e0915ed" }
 
 [[package]]
 name = "cffi"
@@ -371,7 +371,7 @@ requires-dist = [
     { name = "altgraph", marker = "extra == 'build'", specifier = "==0.17.5" },
     { name = "asyncua", specifier = "==2.0.1" },
     { name = "blinker", specifier = "==1.9.0" },
-    { name = "c104", git = "https://github.com/600888/iec104-python.git?rev=214b88d6d5d2239e1772db4023d552d68fb0784e" },
+    { name = "c104", git = "https://github.com/paul666chen/iec104-python.git?rev=7526c3a778a7db8466204a777197c9f42e0915ed" },
     { name = "cryptography", specifier = "==46.0.3" },
     { name = "dlt645", extras = ["async"], specifier = "==3.2.0" },
     { name = "dlt698", specifier = "==1.0.1" },
