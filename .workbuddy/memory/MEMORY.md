@@ -1,58 +1,69 @@
 # EMS Simulate 项目长期记忆
 
 ## 项目概况
-- 电力协议模拟仿真系统：FastAPI 后端(`src/`) + Vue3 前端(`front/`，构建产物输出到 `www/`) + Tauri 桌面壳(`src-tauri/`)。
-- 后端入口 `start_back_end.py`：会自动创建 data/log/config/upload/plan 运行时目录，SQLite 库 `data/ems.db` 由 SQLAlchemy create_all 自动初始化。
-- 依赖管理：uv（pyproject + uv.lock，含 git 依赖 c104 fork、pydnp3-pure）；前端 npm。
-- 后端默认端口 8991（config.ini），前端 dev 默认 8080（vite.config.ts），dev 模式经 `VUE_APP_API_BASE` 直连后端。
+- 电力协议模拟仿真：FastAPI 后端(`src/`) + Vue3 前端(`front/`→`www/`) + Tauri 壳(`src-tauri/`)。
+- 入口 `start_back_end.py`：自建 data/log/config/upload/plan 目录，SQLite `data/ems.db` 由 create_all 初始化。
+- 版本单一真相源 = `pyproject.toml`（当前 **7.5.1**），`scripts/sync_version.py` 同步到 package.json / tauri.conf.json / Cargo.toml / Package.appxmanifest。
+- 后端默认 8991，前端 dev 8080（经 `VUE_APP_API_BASE` 直连后端）。
 
-## 多IP/绑定相关（重要架构事实）
-- **多IP绑定改造已实现（2026-09-29，工作区未提交）**：服务端通道 ip 现在真实生效——创建/启动/重载三条路径均透传通道 ip（`resolve_bind_ip`，空值回退 0.0.0.0）；modbus 已接线（ModbusServer 支持 ip）；新增 `src/device/protocol/endpoint_check.py` 预检（非本机 IP/端口占用 → 明确失败）；`SERVER_PROTOCOLS` 统一"先停旧→显式启新"生命周期（修复了 Modbus/DLT645 restart/编辑重载后不重启、create-and-start 假成功）。已在源码与打包 exe 中双双实测通过。
-- 历史背景（改造前行为）：服务端 ip 被强制 0.0.0.0，同端口不同 IP 静默冲突；改动前证据见 plan/features/server-bind-address/ 方案文档附录。
-- 客户端协议（conn_type=1）的 ip = 远端目标 IP；无本地源地址绑定。
-- 需要模拟"多设备多 IP"：优先用具体 IP + 同端口（已支持）；不同端口方式依然可用。
-- GOOSE 发布/订阅/抓包是唯一按物理网卡选择的功能（需 Npcap）。
+## 关键架构事实
+- **多IP绑定（2026-09-29 实现，2026-12-07 重放到 v7.5.0）**：服务端通道 ip 真实生效，创建/启动/重载三路径透传（`resolve_bind_ip`，空值回退 0.0.0.0）；新增 `src/device/protocol/endpoint_check.py` 预检；`SERVER_PROTOCOLS` 统一"先停旧→显式启新"。客户端协议的 ip = 远端目标。
+- **模拟模块** `src/device/simulator/`：模拟配置**只存内存**，后端重启丢失。测点级 `send_period_ms` 联动 IEC104 服务端 `report_ms`（建点时生效）。仅服务端设备有效。
+- GOOSE 是唯一按物理网卡选择的功能（需 Npcap）。
 
-## 模拟模块（重要架构事实）
-- 模拟内核：`src/device/simulator/`（`SimulationController` 单线程调度 + `PointSimulator` 波形生成）。模拟配置（方式/步长/定值/发送周期）**只存内存**，设备重建走 snapshot/restore 保留，后端重启丢失。
-- 测点级 `send_period_ms`（2026-10-22 新增，10–3,600,000ms，默认 1000）：模拟线程按点独立调度（`next_due`），并联动 IEC104 服务端 c104 点位 `report_ms`（handler 内 `_send_periods` 缓存，建点时生效）。
-- 模拟只在服务端设备有效；客户端设备不参与。
+## Git（重要坑）
+- remote：`origin`=paul666chen fork，`upstream`=600888。仓库曾是 shallow，补历史唯一有效：`git -c http.version=HTTP/1.1 fetch --unshallow --filter=blob:none upstream`。
+- 同步上游**用 merge 不用 rebase**（rebase 首提交即冲突且重复 10 遍）。`www/` 被跟踪，冲突取 `--theirs` 后重新 build。
+- 解冲突坑：`src/web/api/channel/helpers.py` 的 `SERVER_PROTOCOLS` 须补 upstream 新增 `OpcUaServer`/`Dlt698Server`，否则静默不监听。
+- 6 个合并后遗症（commit `877d3960` 已修），最隐蔽的是：`normalize_command_mode` 只认 str，**上游传 `c104.CommandMode` 枚举 → 测点级 SELECT_AND_EXECUTE 被静默降级 direct**；已兼容 `.name`。
+- 手册 `plan/git-sync-upstream-20261207.md`（`plan/` 被 gitignore）。
 
-## Windows 打包（exe）流程
-- 官方脚本 `scripts/build_windows.ps1`：版本同步 → `npm run build:fast`（front → www/）→ PyInstaller onedir（`ems_simulate_backend.spec`，env: EMS_PYINSTALLER_MODE=onedir/NAME=ems_simulate/CONSOLE=1）→ 组装 `build/windows/ems-simulate/` + `build/ems-simulate_windows_X.Y.Z.zip`。
-- 构建依赖：`uv sync --extra dev --extra build`（pyinstaller+altgraph+pillow，走 7892 代理）。
-- 本机测试打包产物须 `--port 9002`（8991 被系统保留）；打包 exe 运行时会自建 data/log/config/upload/plan。
-- 已知瑕疵：~~frozen 版 /api/health version=0.0.0~~ **已于 5.4.0 修复**（spec datas 增加 `(pyproject.toml, ".")`，`src/__init__.py` frozen 时读 `sys._MEIPASS/pyproject.toml`）。
-- 版本单一真相源 = `pyproject.toml`，`scripts/sync_version.py` 同步到 package.json / tauri.conf.json / Cargo.toml / Package.appxmanifest；当前 **5.4.2**。
-- **重新打包的三大坑（WorkBuddy safe-delete 防护，2026-09-29 实测）**：
-  1. 构建前先手动清理 `build/build_pyinstaller`、`build/dist`、`build/windows/ems-simulate`（免沙箱 rm 授权），否则 PyInstaller --clean 被拦。
-  2. 构建会话开头设 `$env:CODEBUDDY_SAFE_DELETE_ENABLED='0'`（拦截器官方开关），否则 vite emptyDir 清空 www 被拦。
-  3. 一轮内删除计数 >50 后后续删除需确认 → 脚本末尾删旧 zip 会静默退出（无报错）。处理：先手动删旧 zip，或用 Python zipfile 手动补生成 zip（zip 根 = ems-simulate 目录内容平铺）。
+## c104 fork（`F:\GITHUBCODE\c104-src`）
+- 三 remote：`origin`=600888（只读，**永不推**）、`upstream-fraunhofer`、`mine`=paul666chen（**推送目标**）。
+- 已合并 upstream v2.3.0 → `7e84825`；Linux 构建补丁 → **`7526c3a`**（均快进推到 `mine/main`）。
+- 补丁内容：`c104.CommandStage`（AUTO/SELECT/EXECUTE 三态）+ `glibc_pthread_shim.{h,cpp}` + `cmake/c104_exports.map` + `CMakeLists.txt` 两段平台分支。
+- `c104/__init__.pyi` 的 `__all__` = **70** 项；公开符号 **79**。
+- **c104 2.3.0 拒绝端口 0**（要求 1..65535），测试里 `port=0` 已改 2404。
+- **Windows 构建**：`pip wheel --no-deps --no-build-isolation`，须 cmake ≥4.0（认 VS 2026）+ Ninja + 手写 INCLUDE/LIB（VS 生成器因 `reg.exe` 被沙箱拦而失效）。ninja 需手动改共享库输出名解 `lib60870.lib` 冲突。
+- **Linux 构建**：GCC 10.2.1 + cmake 4.5.1 + ninja，详见 `plan/c104-wheel-build-notes.md`。
+- 手册：`plan/c104-wheel-build-notes.md`（Win + Linux 双章）。
 
-## IEC104 遥控（服务端）关键事实
-- 遥控点**默认 ASDU 类型是 45 (C_SC_NA_1 单点遥控)**（`src/enums/points/iec104_type.py` `IEC104_DEFAULT_TYPE[2]`）；主站发 46 双点遥控会回 `COT=0x47 + 0x6C`（否定 + 未知类型标识）。必须显式把 IEC 类型改成 46。
-- **命令传输模式**（`command_mode` 运行参数，仅 IEC104 服务端，默认 `direct`）：主站走"选择-执行"(S/E=1)流程时必须设 `select_and_execute`，否则回 `COT=0x47`。二者互斥。
-- COT 字节低 6 位=原因码、bit6=P/N 否定位：`0x47`=7(激活确认)+否定；`0x6C`=44(未知类型标识)+否定；`0x6E`=46 未知公共地址；`0x6F`=47 未知信息体地址。
-- 报文结构与本标准程序自带的区别见下：~~AUTO 自动识别~~ 不可行（c104 `onReceiveRaw` 是异步 scheduleTask，晚于 asdu 处理）。
-- 5.4.1 起新增 IEC104 报文落盘 `log/iec104_message.log`（开关 `config.ini [log] iec104_message`），配 verify 用 `tail -f`。
+## 依赖管理（uv）
+- **`[tool.uv.sources]` 已指向 `paul666chen/iec104-python@7526c3a`**（2026-12-10 改，依赖行 `c104==2.3.0`）。旧指向 `600888@214b88d6` 无 CommandStage，`uv sync` 会静默退化 auto —— 隐患已消除。
+- `uv.lock` 改 c104 条目**必须手工**：本地 uv 0.7.6 会把 `revision = 3` 降级成 `2`，不要提交该降级。
+- `.venv` 是 uv 建的**没有 pip**：`uv pip install --python .venv/Scripts/python.exe --no-deps --force-reinstall <whl>`。
+- `uv sync --no-install-package c104` 不可用（会**卸载** c104）。保护脚本 `scripts/sync_venv_with_c104_patch.ps1`（`-SkipSync` 只修 c104 不跑 sync）。
+- `uv pip install --force-reinstall` 中断会损坏包（只剩 pyd、丢 `__init__.py`），重跑该脚本可修。
 
-## IEC104 遥控（客户端）三态：预置/执行/自动（5.4.2）
-- 端到端参数名 **`command_stage`**（`select` / `execute` / `auto`）：`POST /api/point/edit-data` → Device → PointOperator → IEC104ClientHandler → `IEC104Client.write_point` → `c104 Point.transmit(cause=ACTIVATION, stage=...)`。
-- 依赖 **c104 fork 本地补丁**（`F:\GITHUBCODE\c104-src`，新增 `c104.CommandStage`，**尚未推送远端**）。项目 `.venv` 是 uv 建的、**没有 pip**：需用独立环境 `F:\GITHUBCODE\cmvenv`（同 base 解释器 3.13.14）编译 `pip wheel --no-deps --no-build-isolation`（cmake 必须 `<3.28`），再 `uv pip install --force-reinstall` 装回项目 venv。
-- **`uv sync` 会用 git 源覆盖该 wheel → 三态能力丢失（仅告警并回落 auto，不崩）**；`build_windows.ps1` 不跑 uv sync，故打包产物带补丁（zip 内 `_c104.cp313-win_amd64.pyd` 可 grep `CommandStage` 验证）。
-- 前端 `WritePointDialog.vue`：仅 YK + IEC104 客户端显示阶段单选，默认 `auto`（= 改造前单击行为）；与「分/合」组合提交。
-- 测试 `tests/protocols/iec104/test_client_command_stage.py`（6 项）。设备侧若对「预置」也回 COT=10，客户端会判失败（真实设备预置只回 COT=7）。
-- 方案文档 `plan/IEC104/implementation/iec104-client-command-stage.md`。
+## IEC104 协议事实
+- 遥控点**默认 ASDU 类型 45 (C_SC_NA_1)**；主站发 46 双点会回 `COT=0x47+0x6C`。须显式改 46。
+- `command_mode` 运行参数（服务端，默认 `direct`）：主站走选择-执行流程须设 `select_and_execute`，否则回 `COT=0x47`。
+- COT 低 6 位=原因码、bit6=否定位：`0x47`=7+否定、`0x6C`=44 未知类型、`0x6E`=46 未知公共地址、`0x6F`=47 未知 IOA。
+- 客户端三态参数 **`command_stage`**（select/execute/auto），前端仅 YK+IEC104 客户端显示，默认 auto。测试 `test_client_command_stage.py`（6 项）。
+- 报文落盘 `log/iec104_message.log`（`config.ini [log] iec104_message`）。
+- ~~AUTO 自动识别~~ 不可行（`onReceiveRaw` 异步，晚于 asdu 处理）。
 
-## 本机环境注意事项（Windows / ROG-STRIX）
-- **端口 8991 被 Windows 保留区间(8902-9001)占用，禁止绑定**；本地运行后端用 `--port 9002`（或修改 config.ini）。8080 常被其他程序占用，vite 用 `--port 8090 --strictPort`。
-- **代理**：环境变量代理 127.0.0.1:13846 对 GitHub 不通（502）；可用的代理是 127.0.0.1:7892。安装 git 依赖（uv sync）时需 `HTTPS_PROXY=http://127.0.0.1:7892 HTTP_PROXY=http://127.0.0.1:7892`。
-- npm install 首次可能在 esbuild postinstall 报 EBUSY，重试即可。
+## Linux 部署（192.168.235.142）
+- 主机名 **SERVER2**（非 SERVER1）。`/etc/os-release` 自称 Debian 10 buster，**真实是 Linx GNU/Linux 6.0.80**（看 `/etc/linx-release`）—— 别只信 os-release。
+- glibc 2.28 / kernel 4.9 / 6 核 7.8G / 系统 cmake 3.7.2 / gcc 7.3 / python3 3.5.3 / 无 ninja。`systemctl` **权限不够**（容器化）。
+- 网络：`eth2` 主地址 `.148`，**`.142` 是 secondary alias**；`eth0=.151`、`eth1=192.169.235.151`（169 不是 168）。无默认路由。
+- 全装 `/home/zdh/data/`（sda4 ext4 54G；根分区仅剩 3.8G）：`gcc10/`、`python311/`（**3.11.9**）、`ems_simulate/`、`wheelv7/`、`ems_service.sh`、`boot_start.sh`。
+- **必须 `export LD_LIBRARY_PATH=/usr/local/lib64`**，否则 `CXXABI_1.3.11 not found`。
+- **开机自启**：`crontab @reboot /home/zdh/data/boot_start.sh`（先轮询等挂载盘 120s，幂等）。用 `env -i` 验证过。重启后 PID 文件会陈旧，不能靠 PID 托管自愈。
+- **该机编译必须后台跑**：曾前台跑 `cmake --build`，SSH 超时但进程继续，整机拖死只能重启。
+- **环境基线失败**：全量 1625 passed / 69 failed。21 项 `test_server_listen_address`（缺 `192.168.12.x` 网卡）；**48 项 `tests/services/modeling/*` 因 SQLite 3.27.2 不支持 `INSERT ... RETURNING`**（3.35 才引入）→ `DetachedInstanceError`。Windows 3.53.1 全绿。非回归。
+- 实录 `plan/linux-deploy-20261210.md`。
 
-## 运行命令（本机）
-```bash
-# 后端
-uv run python start_back_end.py --port 9002
-# 前端（换端口 + API 指向）
-cd front && VUE_APP_API_BASE=http://127.0.0.1:9002 VITE_BACKEND_URL=http://127.0.0.1:9002 npm run dev -- --port 8090 --strictPort
-```
+## 本机（Windows / ROG-STRIX）
+- **端口 8991 在 Windows 保留区(8902-9001)，禁止绑定**；本地后端用 `--port 9002`。8080 常被占，vite 用 `--port 8090 --strictPort`。
+- 代理：环境变量 127.0.0.1:13846 对 GitHub 不通；用 **127.0.0.1:7890**（大包时 7892 必失败），且需先 `unset HTTPS_PROXY HTTP_PROXY`。
+- 运行：
+  ```bash
+  uv run python start_back_end.py --port 9002
+  cd front && VUE_APP_API_BASE=http://127.0.0.1:9002 VITE_BACKEND_URL=http://127.0.0.1:9002 npm run dev -- --port 8090 --strictPort
+  ```
+
+## Windows 打包（exe）
+- `scripts/build_windows.ps1`：版本同步 → `npm run build:fast` → PyInstaller onedir → `build/ems-simulate_windows_X.Y.Z.zip`。
+- 三大坑（safe-delete 防护）：①先手动清理 `build/build_pyinstaller`、`build/dist`、`build/windows/ems-simulate`；②会话开头 `$env:CODEBUDDY_SAFE_DELETE_ENABLED='0'`；③删计数 >50 后后续删除需确认，删旧 zip 会静默退出。
+- frozen 版 version=0.0.0 已于 5.4.0 修复（spec datas 加 `(pyproject.toml, ".")`）。
